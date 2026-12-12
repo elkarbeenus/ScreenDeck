@@ -990,8 +990,18 @@ const BUILTIN_PRESETS = [
 
 // Bei jedem Update: VERSION hochzählen (Zahlenteil muss zu "version" in package.json und zum Git-Tag passen)
 // und oben einen neuen Eintrag in PATCHNOTES anlegen. Der Release-Workflow prüft das.
-const VERSION = "0.9.5 Beta";
+const VERSION = "0.9.6 Beta";
 const PATCHNOTES = [
+    {
+        version: "0.9.6 Beta",
+        date: "2026-12-12",
+        de: [
+            "Testversion für die neue Update-Funktion: Wenn du das hier liest, hat das Update aus ScreenDeck heraus geklappt. Sonst keine Änderungen",
+        ],
+        en: [
+            "Test release for the new update function: if you can read this, updating from inside ScreenDeck worked. No other changes",
+        ],
+    },
     {
         version: "0.9.5 Beta",
         date: "2026-12-12",
