@@ -1,0 +1,91 @@
+# Baut ScreenDeck.zip + Prüfsumme und legt damit ein GitHub-Release an.
+#
+# Zwei Wege, ein Release auszulösen:
+#  1. Ohne Git (empfohlen): Reiter "Actions" -> "Release" -> "Run workflow".
+#     Der Tag (z. B. v0.9.5) wird aus "version" in package.json gebildet und automatisch gesetzt.
+#  2. Mit Git: einen Tag wie v0.9.5 pushen.
+# In beiden Fällen wird geprüft, dass Tag, package.json und VERSION in dist/index.js übereinstimmen.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Code holen
+        uses: actions/checkout@v4
+
+      - name: Node.js einrichten
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Tag bestimmen
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="v$(node -p "require('./package.json').version")"
+            if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+              echo "::error::Den Tag $TAG gibt es schon. Bitte zuerst die Version hochzählen (package.json und VERSION in dist/index.js)."
+              exit 1
+            fi
+          fi
+          echo "Tag: $TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Versionen prüfen und Patchnotes erzeugen
+        run: node .github/scripts/release-check.mjs "${{ steps.tag.outputs.tag }}" release-notes.md
+
+      - name: Code prüfen (Python und JavaScript)
+        run: |
+          python3 -m py_compile main.py
+          node --check dist/index.js
+
+      - name: ScreenDeck.zip bauen
+        run: |
+          set -e
+          rm -rf build && mkdir -p build/ScreenDeck/dist
+          cp main.py plugin.json package.json README.md LICENSE build/ScreenDeck/
+          cp dist/index.js build/ScreenDeck/dist/
+          cd build
+          zip -r -X ../ScreenDeck.zip ScreenDeck
+          cd ..
+          sha256sum ScreenDeck.zip > ScreenDeck.zip.sha256
+          unzip -l ScreenDeck.zip
+          cat ScreenDeck.zip.sha256
+
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -e
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # Release wurde schon im Browser angelegt: Dateien anhängen bzw. ersetzen.
+            gh release upload "$TAG" ScreenDeck.zip ScreenDeck.zip.sha256 --clobber
+            gh release edit "$TAG" --notes-file release-notes.md --latest
+          else
+            gh release create "$TAG" ScreenDeck.zip ScreenDeck.zip.sha256 \
+              --target "$GITHUB_SHA" \
+              --title "ScreenDeck $TAG" \
+              --notes-file release-notes.md \
+              --latest
+          fi
+          echo "Fertig: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
