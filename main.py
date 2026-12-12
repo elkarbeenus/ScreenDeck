@@ -692,14 +692,15 @@ class Plugin:
 
         def fetch():
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (ScreenDeck Decky plugin)"})
-            with urllib.request.urlopen(req, timeout=6) as resp:
-                return json.loads(resp.read().decode("utf-8", "replace"))
+            # Wie beim Update: eigenes Zertifikatsbündel, sonst scheitert HTTPS in Deckys Python auf SteamOS.
+            with urllib.request.urlopen(req, timeout=8, context=_ssl_context()) as resp:
+                return json.loads(resp.read(2 * 1024 * 1024).decode("utf-8", "replace"))
 
         try:
             data = await asyncio.get_running_loop().run_in_executor(None, fetch)
         except Exception as e:  # noqa: BLE001
-            decky.logger.error(f"search_store: {e}")
-            return {"ok": False, "error": str(e)}
+            decky.logger.error(f"search_store: {e!r}")
+            return {"ok": False, "error": str(e)[:200] or type(e).__name__}
         out = []
         for it in (data.get("items") or []) if isinstance(data, dict) else []:
             try:
