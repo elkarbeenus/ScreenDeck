@@ -489,7 +489,8 @@ const DICT = {
         "list.more": "Mehr laden",
         "upload.search": "Spiel suchen (Name oder AppID)",
         "upload.storeBusy": "Suche im Steam-Store …",
-        "upload.storeErr": "Store-Suche nicht erreichbar (Internet?). Bibliothek und AppID funktionieren weiterhin.",
+        "upload.storeErr": "Steam-Store-Suche fehlgeschlagen. Bibliothek und AppID funktionieren weiterhin.",
+        "upload.storeReason": "Grund: {msg}",
         "upload.storeTag": " · Store",
         "upload.matches": "{n} Treffer",
         "upload.noLib": "Steam-Bibliothek nicht lesbar: Es werden nur installierte Spiele durchsucht. Die AppID funktioniert weiterhin.",
@@ -651,7 +652,8 @@ const DICT = {
         "list.more": "Load more",
         "upload.search": "Search game (name or AppID)",
         "upload.storeBusy": "Searching the Steam store …",
-        "upload.storeErr": "Store search unreachable (internet?). Library and AppID still work.",
+        "upload.storeErr": "Steam store search failed. Library and AppID still work.",
+        "upload.storeReason": "Reason: {msg}",
         "upload.storeTag": " · Store",
         "upload.matches": "{n} matches",
         "upload.noLib": "Steam library not readable: only installed games are searched. The AppID still works.",
@@ -990,8 +992,20 @@ const BUILTIN_PRESETS = [
 
 // Bei jedem Update: VERSION hochzählen (Zahlenteil muss zu "version" in package.json und zum Git-Tag passen)
 // und oben einen neuen Eintrag in PATCHNOTES anlegen. Der Release-Workflow prüft das.
-const VERSION = "0.9.6 Beta";
+const VERSION = "0.9.7 Beta";
 const PATCHNOTES = [
+    {
+        version: "0.9.7 Beta",
+        date: "2026-12-12",
+        de: [
+            "Fix: Die Namenssuche im Steam-Store meldete auf SteamOS „nicht erreichbar“, obwohl Internet da war. Sie nutzt jetzt dieselbe sichere Verbindung wie die Update-Funktion",
+            "Scheitert die Store-Suche trotzdem, wird der genaue Grund angezeigt",
+        ],
+        en: [
+            "Fix: the Steam store name search reported “unreachable” on SteamOS although internet was available. It now uses the same secure connection as the update function",
+            "If the store search still fails, the exact reason is shown",
+        ],
+    },
     {
         version: "0.9.6 Beta",
         date: "2026-12-12",
@@ -1221,6 +1235,7 @@ function Editor() {
     const [listLimit, setListLimit] = SP_REACT.useState(48);
     const [storeHits, setStoreHits] = SP_REACT.useState([]);
     const [storeState, setStoreState] = SP_REACT.useState("");
+    const [storeErrMsg, setStoreErrMsg] = SP_REACT.useState(""); // genauer Grund, wenn die Store-Suche scheitert
     const [extraNames, setExtraNames] = SP_REACT.useState({});
     const [privacy, setPrivacy] = SP_REACT.useState(8); // 2 = privat, 4 = Freunde, 8 = öffentlich (Standard)
     const previewBase = SP_REACT.useRef(null);
@@ -1740,12 +1755,14 @@ function Editor() {
                 }
                 else {
                     setStoreHits([]);
+                    setStoreErrMsg(String((r && r.error) || ""));
                     setStoreState("error");
                 }
             }
             catch (e) {
                 if (!cancelled) {
                     setStoreHits([]);
+                    setStoreErrMsg(String((e && e.message) || e || ""));
                     setStoreState("error");
                 }
             }
@@ -1997,7 +2014,9 @@ function Editor() {
                 nameSearch ? (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                     window.SP_REACT.createElement("div", { style: { fontSize: "12px", opacity: 0.75 } }, t("upload.matches", { n: matches.length + storeExtra.length })))) : null,
                 storeState ? (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
-                    window.SP_REACT.createElement("div", { style: { fontSize: "12px", opacity: 0.75 } }, t(storeState === "loading" ? "upload.storeBusy" : "upload.storeErr")))) : null,
+                    window.SP_REACT.createElement("div", { style: { fontSize: "12px", opacity: 0.75 } }, storeState === "loading"
+                        ? t("upload.storeBusy")
+                        : t("upload.storeErr") + (storeErrMsg ? " " + t("upload.storeReason", { msg: storeErrMsg.slice(0, 120) }) : "")))) : null,
                 !libInfo.libOk ? (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                     window.SP_REACT.createElement("div", { style: { fontSize: "12px", opacity: 0.75 } }, t("upload.noLib")))) : null,
                 window.SP_REACT.createElement(DFL.PanelSectionRow, null,
