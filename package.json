@@ -1,0 +1,13 @@
+{
+  "name": "screendeck",
+  "version": "0.9.5",
+  "description": "Steam-Screenshots im Gaming Mode bearbeiten (Decky Loader Plugin)",
+  "type": "module",
+  "keywords": ["decky", "plugin", "steam-deck", "screenshots"],
+  "author": "Rima80893",
+  "license": "BSD-3-Clause",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/elkarbeenus/ScreenDeck"
+  }
+}

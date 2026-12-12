@@ -1,0 +1,11 @@
+{
+  "name": "ScreenDeck",
+  "author": "Rima80893",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["utility", "screenshots"],
+    "description": "Steam-Screenshots direkt im Gaming Mode bearbeiten: Licht, Farbe, Filter, Auto-Optimierung, Stapelverarbeitung.",
+    "image": ""
+  }
+}
