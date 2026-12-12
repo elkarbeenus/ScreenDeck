@@ -103,6 +103,132 @@ const setUpdateCheck = callable("set_update_check");
 const checkUpdate = callable("check_update");
 const prepareUpdate = callable("prepare_update");
 const getRollbackInfo = callable("get_rollback_info");
+const appendUploadLog = callable("append_upload_log");
+const readUploadLog = callable("read_upload_log");
+const clearUploadLog = callable("clear_upload_log");
+
+// ------------------------------------------------------- Upload-Protokoll ---
+// Schreibt mit, was Steam beim Bereitstellen und Hochladen zurückmeldet (nur lesende Abfragen).
+function safeJson(v) {
+    try {
+        return JSON.parse(JSON.stringify(v, (k, x) => (typeof x === "bigint" ? String(x) : typeof x === "function" ? undefined : x)));
+    }
+    catch (e) {
+        return String(v);
+    }
+}
+function ulog(stage, data) {
+    try {
+        appendUploadLog(stage, safeJson(data)).catch(() => { });
+    }
+    catch (e) {
+        /* Protokoll ist optional */
+    }
+}
+/** Nur einfache Felder eines Steam-Objekts (Text, Zahl, Ja/Nein), höchstens 60. */
+function plainFields(o) {
+    const out = {};
+    if (!o || typeof o !== "object")
+        return o;
+    let n = 0;
+    for (const k of Object.keys(o)) {
+        const v = o[k];
+        if (v === null || ["string", "number", "boolean"].includes(typeof v)) {
+            out[k] = typeof v === "string" && v.length > 200 ? v.slice(0, 200) + "…" : v;
+            if (++n >= 60)
+                break;
+        }
+    }
+    return out;
+}
+/** Was Steam über das Ziel-Spiel weiß (Bibliothek, App-Übersicht). */
+function ownershipInfo(appid) {
+    const out = { appid: String(appid), inLibrary: null, overview: null };
+    try {
+        const lib = libraryApps();
+        out.inLibrary = lib ? lib.some((g) => g.appid === String(appid)) : null;
+    }
+    catch (e) {
+        out.inLibrary = "error: " + ((e && e.message) || e);
+    }
+    try {
+        const st = window.appStore;
+        if (st && typeof st.GetAppOverviewByAppID === "function") {
+            const o = st.GetAppOverviewByAppID(Number(appid));
+            out.overview = o ? plainFields(o) : null;
+        }
+        else
+            out.overview = "GetAppOverviewByAppID fehlt";
+    }
+    catch (e) {
+        out.overview = "error: " + ((e && e.message) || e);
+    }
+    return out;
+}
+function screenshotApiNames() {
+    const sc = window.SteamClient && window.SteamClient.Screenshots;
+    if (!sc)
+        return [];
+    const names = new Set();
+    let p = sc;
+    while (p && p !== Object.prototype) {
+        Object.getOwnPropertyNames(p).forEach((n) => {
+            try {
+                if (n !== "constructor" && typeof sc[n] === "function")
+                    names.add(n);
+            }
+            catch (e) { /* ignorieren */ }
+        });
+        p = Object.getPrototypeOf(p);
+    }
+    return Array.from(names).sort();
+}
+async function showUploadLog() {
+    let r;
+    try {
+        r = await readUploadLog(40);
+    }
+    catch (e) {
+        r = { ok: false, error: String((e && e.message) || e), lines: [] };
+    }
+    const lines = (r && r.lines) || [];
+    const body = window.SP_REACT.createElement("div", { style: { fontSize: "10px", lineHeight: 1.35 } },
+        lines.length
+            ? lines.map((l, i) => window.SP_REACT.createElement(DFL.Focusable, { key: i, style: { fontFamily: "monospace", wordBreak: "break-all", whiteSpace: "pre-wrap", marginBottom: "5px" } }, l.length > 700 ? l.slice(0, 700) + " …" : l))
+            : window.SP_REACT.createElement("div", null, r && r.error ? r.error : t("log.empty")),
+        window.SP_REACT.createElement("div", { style: { marginTop: "8px", fontSize: "11px", opacity: 0.8 } }, t("log.path", { path: (r && r.path) || "" })));
+    DFL.showModal(window.SP_REACT.createElement(DFL.ConfirmModal, { strTitle: t("log.title", { n: (r && r.total) || lines.length }), strDescription: body, strOKButtonText: "OK" }));
+}
+function confirmClearUploadLog() {
+    DFL.showModal(window.SP_REACT.createElement(DFL.ConfirmModal, { strTitle: t("log.clearTitle"), strDescription: t("log.clearDesc"), strOKButtonText: t("btn.delete"), onOK: () => {
+            clearUploadLog().catch(() => { });
+        } }));
+}
+/** Meldet sich für alle Screenshot-Benachrichtigungen von Steam an und protokolliert sie (ms lang). */
+function watchScreenshotEvents(ms) {
+    const sc = window.SteamClient && window.SteamClient.Screenshots;
+    const regs = [];
+    for (const name of screenshotApiNames().filter((n) => /^RegisterFor/.test(n))) {
+        try {
+            const h = sc[name]((...args) => ulog("event", { name, args: args.map((a) => (a && typeof a === "object" ? { ...plainFields(a) } : a)) }));
+            regs.push({ name, h });
+        }
+        catch (e) {
+            ulog("event_register_error", { name, error: String((e && e.message) || e) });
+        }
+    }
+    if (regs.length)
+        ulog("events_watching", { names: regs.map((r) => r.name), ms });
+    setTimeout(() => {
+        for (const r of regs) {
+            try {
+                if (r.h && typeof r.h.unregister === "function")
+                    r.h.unregister();
+            }
+            catch (e) { /* ignorieren */ }
+        }
+    }, ms);
+}
 
 // Reine Bildverarbeitung auf RGBA-Pixelpuffern (kein DOM nötig).
 const DEFAULT_PARAMS = {
@@ -491,6 +617,16 @@ const DICT = {
         "upload.storeBusy": "Suche im Steam-Store …",
         "upload.storeErr": "Steam-Store-Suche fehlgeschlagen. Bibliothek und AppID funktionieren weiterhin.",
         "upload.storeReason": "Grund: {msg}",
+        "upload.notOwned": "⚠ Dieses Spiel ist nicht in deiner Steam-Bibliothek. Steam lehnt den Upload für Spiele, die du nicht besitzt, sehr wahrscheinlich ab („Beim Hochladen … ist ein Fehler aufgetreten“). Besser ein eigenes Spiel wählen.",
+        "log.section": "Upload-Protokoll (Diagnose)",
+        "log.desc": "Schreibt beim Bereitstellen und Hochladen mit, was Steam zurückmeldet. Zeig es Claude, wenn ein Upload scheitert.",
+        "log.show": "Protokoll anzeigen",
+        "log.clear": "Protokoll löschen",
+        "log.title": "Upload-Protokoll ({n} Einträge, neueste unten)",
+        "log.empty": "Noch keine Einträge. Stelle eine Kopie bereit und lade sie hoch, dann erscheint hier das Protokoll.",
+        "log.path": "Datei: {path}",
+        "log.clearTitle": "Protokoll löschen?",
+        "log.clearDesc": "Alle Einträge des Upload-Protokolls werden gelöscht.",
         "upload.storeTag": " · Store",
         "upload.matches": "{n} Treffer",
         "upload.noLib": "Steam-Bibliothek nicht lesbar: Es werden nur installierte Spiele durchsucht. Die AppID funktioniert weiterhin.",
@@ -654,6 +790,16 @@ const DICT = {
         "upload.storeBusy": "Searching the Steam store …",
         "upload.storeErr": "Steam store search failed. Library and AppID still work.",
         "upload.storeReason": "Reason: {msg}",
+        "upload.notOwned": "⚠ This game is not in your Steam library. Steam will most likely reject the upload for games you do not own (“An error occurred while uploading …”). Better pick a game you own.",
+        "log.section": "Upload log (diagnostics)",
+        "log.desc": "Records what Steam reports while providing and uploading a copy. Show it to Claude if an upload fails.",
+        "log.show": "Show log",
+        "log.clear": "Clear log",
+        "log.title": "Upload log ({n} entries, newest at the bottom)",
+        "log.empty": "No entries yet. Provide a copy and upload it, then the log appears here.",
+        "log.path": "File: {path}",
+        "log.clearTitle": "Clear log?",
+        "log.clearDesc": "All entries of the upload log will be deleted.",
         "upload.storeTag": " · Store",
         "upload.matches": "{n} matches",
         "upload.noLib": "Steam library not readable: only installed games are searched. The AppID still works.",
@@ -992,8 +1138,22 @@ const BUILTIN_PRESETS = [
 
 // Bei jedem Update: VERSION hochzählen (Zahlenteil muss zu "version" in package.json und zum Git-Tag passen)
 // und oben einen neuen Eintrag in PATCHNOTES anlegen. Der Release-Workflow prüft das.
-const VERSION = "0.9.7 Beta";
+const VERSION = "0.9.8 Beta";
 const PATCHNOTES = [
+    {
+        version: "0.9.8 Beta",
+        date: "2026-12-12",
+        de: [
+            "Neu: Warnhinweis beim Steam-Upload, wenn das Ziel-Spiel nicht in deiner Bibliothek ist. Steam lehnt Uploads für nicht gekaufte Spiele ab",
+            "Neu: Upload-Protokoll (Einstellungen → Upload-Protokoll). Es schreibt beim Bereitstellen und Hochladen mit, was Steam zurückmeldet, damit sich Fehler genau nachvollziehen lassen",
+            "Nach dem Hochladen wartet ScreenDeck jetzt bis zu 15 Sekunden auf Steams Bestätigung",
+        ],
+        en: [
+            "New: warning in the Steam upload when the target game is not in your library. Steam rejects uploads for games you do not own",
+            "New: upload log (Settings → Upload log). It records what Steam reports while providing and uploading a copy so failures can be traced exactly",
+            "After uploading, ScreenDeck now waits up to 15 seconds for Steam's confirmation",
+        ],
+    },
     {
         version: "0.9.7 Beta",
         date: "2026-12-12",
@@ -1596,8 +1756,10 @@ function Editor() {
             const g = allGames.find((x) => x.appid === targetApp);
             const gameName = g ? g.name : extraNames[targetApp] || "AppID " + targetApp;
             const fname = String(r.path).split("/").pop();
+            ulog("copy", { target: targetApp, game: gameName, file: r.path, ownership: ownershipInfo(targetApp) });
             setBusy(t("upload.waiting"));
             const hit = await waitForSteam(targetApp, fname, 8);
+            ulog("steam_knows", { found: !!hit, hit: hit ? plainFields(hit) : null });
             if (hit) {
                 setPending({ appid: targetApp, handle: hit.hHandle, name: fname, game: gameName });
                 setStatus(t("upload.ready", { game: gameName }));
@@ -1622,28 +1784,41 @@ function Editor() {
         setBusy(t("upload.uploading"));
         setStatus("");
         try {
+            ulog("upload_start", { appid: job.appid, handle: job.handle, file: job.name, privacy, ownership: ownershipInfo(job.appid), api: screenshotApiNames() });
             if (!sc || typeof sc.UploadLocalScreenshot !== "function")
                 throw new Error(t("upload.noApi"));
+            watchScreenshotEvents(30000);
             const ok = await sc.UploadLocalScreenshot(String(job.appid), job.handle, privacy);
+            ulog("upload_call", { result: ok, type: typeof ok });
             if (ok === false)
                 throw new Error(t("upload.failed"));
             setPending(null); // verhindert doppeltes Hochladen
             let confirmed = false;
-            for (let i = 0; i < 8 && !confirmed; i++) {
+            let lastState = "";
+            let lastHit = null;
+            for (let i = 0; i < 15 && !confirmed; i++) {
                 await new Promise((r) => setTimeout(r, 1000));
                 try {
                     const hit = await findInSteam(job.appid, job.name);
+                    lastHit = hit ? plainFields(hit) : null;
+                    const state = JSON.stringify(lastHit);
+                    if (state !== lastState) {
+                        ulog("upload_state", { second: i + 1, hit: lastHit });
+                        lastState = state;
+                    }
                     confirmed = !!(hit && hit.bUploaded);
                 }
                 catch (e) {
-                    /* weiter prüfen */
+                    ulog("upload_poll_error", { second: i + 1, error: String((e && e.message) || e) });
                 }
             }
+            ulog("upload_end", { confirmed, hit: lastHit });
             setStatus(t(confirmed ? "upload.uploaded" : "upload.sent", { game: job.game }));
             if (confirmed)
                 toaster.toast({ title: "ScreenDeck", body: t("upload.toastUp") });
         }
         catch (e) {
+            ulog("upload_error", { message: String((e && e.message) || e) });
             setStatus(errText(e));
         }
         finally {
@@ -1871,7 +2046,14 @@ function Editor() {
                     window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                         window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", onClick: diagnose }, t("diag.btn")))),
                 window.SP_REACT.createElement(DFL.PanelSection, { title: t("upd.title") },
-                    window.SP_REACT.createElement(UpdateRows, { full: true }))));
+                    window.SP_REACT.createElement(UpdateRows, { full: true })),
+                window.SP_REACT.createElement(DFL.PanelSection, { title: t("log.section") },
+                    window.SP_REACT.createElement(DFL.PanelSectionRow, null,
+                        window.SP_REACT.createElement("div", { style: { fontSize: "12px", opacity: 0.75 } }, t("log.desc"))),
+                    window.SP_REACT.createElement(DFL.PanelSectionRow, null,
+                        window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", onClick: showUploadLog }, t("log.show"))),
+                    window.SP_REACT.createElement(DFL.PanelSectionRow, null,
+                        window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", onClick: confirmClearUploadLog }, t("log.clear"))))));
         }
         else if (page === "notes") {
             body = (window.SP_REACT.createElement("div", { style: { flex: 1, overflowY: "auto" } }, PATCHNOTES.map((n) => (window.SP_REACT.createElement("div", { key: n.version, style: { marginBottom: "18px" } },
@@ -2019,6 +2201,8 @@ function Editor() {
                         : t("upload.storeErr") + (storeErrMsg ? " " + t("upload.storeReason", { msg: storeErrMsg.slice(0, 120) }) : "")))) : null,
                 !libInfo.libOk ? (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                     window.SP_REACT.createElement("div", { style: { fontSize: "12px", opacity: 0.75 } }, t("upload.noLib")))) : null,
+                targetApp && libInfo.libOk && !allGames.some((g) => g.appid === targetApp) ? (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
+                    window.SP_REACT.createElement("div", { style: { fontSize: "12px", color: "#ffb347" } }, t("upload.notOwned")))) : null,
                 window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                     window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", onClick: uploadCopy, disabled: !!busy || !targetApp }, t("upload.btn"))),
                 pending ? (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
