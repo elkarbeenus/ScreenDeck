@@ -106,6 +106,7 @@ const getRollbackInfo = callable("get_rollback_info");
 const appendUploadLog = callable("append_upload_log");
 const readUploadLog = callable("read_upload_log");
 const clearUploadLog = callable("clear_upload_log");
+const getLastCopy = callable("get_last_copy");
 
 // ------------------------------------------------------- Upload-Protokoll ---
 // Schreibt mit, was Steam beim Bereitstellen und Hochladen zurückmeldet (nur lesende Abfragen).
@@ -182,6 +183,22 @@ function screenshotApiNames() {
         p = Object.getPrototypeOf(p);
     }
     return Array.from(names).sort();
+}
+/** Welche Screenshots Steam für dieses Spiel kennt (Anzahl + die letzten 3), zum Vergleich mit unserer Kopie. */
+async function appShotsSummary(appid) {
+    try {
+        const sc = window.SteamClient && window.SteamClient.Screenshots;
+        if (!sc || typeof sc.GetAllAppsLocalScreenshots !== "function")
+            return "GetAllAppsLocalScreenshots fehlt";
+        const list = await sc.GetAllAppsLocalScreenshots();
+        if (!Array.isArray(list))
+            return { type: typeof list };
+        const mine = list.filter((it) => it && String(it.nAppID) === String(appid));
+        return { totalAllApps: list.length, forApp: mine.length, samples: mine.slice(-3).map(plainFields) };
+    }
+    catch (e) {
+        return "error: " + ((e && e.message) || e);
+    }
 }
 async function showUploadLog() {
     let r;
@@ -618,6 +635,9 @@ const DICT = {
         "upload.storeErr": "Steam-Store-Suche fehlgeschlagen. Bibliothek und AppID funktionieren weiterhin.",
         "upload.storeReason": "Grund: {msg}",
         "upload.notOwned": "⚠ Dieses Spiel ist nicht in deiner Steam-Bibliothek. Steam lehnt den Upload für Spiele, die du nicht besitzt, sehr wahrscheinlich ab („Beim Hochladen … ist ein Fehler aufgetreten“). Besser ein eigenes Spiel wählen.",
+        "upload.recheck": "Letzte Kopie erneut suchen ({game})",
+        "upload.recheckDesc": "Nach einem Steam-Neustart: findet die zuletzt bereitgestellte Kopie und bietet „Jetzt zu Steam hochladen“ an.",
+        "upload.recheckNone": "Steam kennt die Kopie unter „{game}“ noch nicht. Steam neu starten und danach erneut suchen.",
         "log.section": "Upload-Protokoll (Diagnose)",
         "log.desc": "Schreibt beim Bereitstellen und Hochladen mit, was Steam zurückmeldet. Zeig es Claude, wenn ein Upload scheitert.",
         "log.show": "Protokoll anzeigen",
@@ -791,6 +811,9 @@ const DICT = {
         "upload.storeErr": "Steam store search failed. Library and AppID still work.",
         "upload.storeReason": "Reason: {msg}",
         "upload.notOwned": "⚠ This game is not in your Steam library. Steam will most likely reject the upload for games you do not own (“An error occurred while uploading …”). Better pick a game you own.",
+        "upload.recheck": "Search last copy again ({game})",
+        "upload.recheckDesc": "After a Steam restart: finds the last provided copy and offers “Upload to Steam now”.",
+        "upload.recheckNone": "Steam does not know the copy in “{game}” yet. Restart Steam and search again afterwards.",
         "log.section": "Upload log (diagnostics)",
         "log.desc": "Records what Steam reports while providing and uploading a copy. Show it to Claude if an upload fails.",
         "log.show": "Show log",
@@ -1138,8 +1161,20 @@ const BUILTIN_PRESETS = [
 
 // Bei jedem Update: VERSION hochzählen (Zahlenteil muss zu "version" in package.json und zum Git-Tag passen)
 // und oben einen neuen Eintrag in PATCHNOTES anlegen. Der Release-Workflow prüft das.
-const VERSION = "0.9.8 Beta";
+const VERSION = "0.9.9 Beta";
 const PATCHNOTES = [
+    {
+        version: "0.9.9 Beta",
+        date: "2026-12-12",
+        de: [
+            "Neu: „Letzte Kopie erneut suchen“ im Steam-Upload. Nach einem Steam-Neustart findet ScreenDeck die zuletzt bereitgestellte Kopie wieder und lädt sie selbst hoch, statt über Steams Medienverwaltung",
+            "Das Upload-Protokoll zeigt zusätzlich, welche Screenshots Steam für das Ziel-Spiel kennt und wie sie benannt sind",
+        ],
+        en: [
+            "New: “Search last copy again” in the Steam upload. After a Steam restart ScreenDeck finds the last provided copy again and uploads it itself instead of through Steam's media manager",
+            "The upload log additionally shows which screenshots Steam knows for the target game and how they are named",
+        ],
+    },
     {
         version: "0.9.8 Beta",
         date: "2026-12-12",
@@ -1396,6 +1431,7 @@ function Editor() {
     const [storeHits, setStoreHits] = SP_REACT.useState([]);
     const [storeState, setStoreState] = SP_REACT.useState("");
     const [storeErrMsg, setStoreErrMsg] = SP_REACT.useState(""); // genauer Grund, wenn die Store-Suche scheitert
+    const [lastCopy, setLastCopy] = SP_REACT.useState(null); // zuletzt bereitgestellte Kopie (für „erneut suchen“)
     const [extraNames, setExtraNames] = SP_REACT.useState({});
     const [privacy, setPrivacy] = SP_REACT.useState(8); // 2 = privat, 4 = Freunde, 8 = öffentlich (Standard)
     const previewBase = SP_REACT.useRef(null);
@@ -1691,6 +1727,9 @@ function Editor() {
     };
     SP_REACT.useEffect(() => {
         loadTargets();
+        getLastCopy()
+            .then((r) => setLastCopy(r && r.copy && r.copy.exists ? r.copy : null))
+            .catch(() => { });
         if (!lastTarget) {
             getFavoriteTarget()
                 .then((r) => {
@@ -1758,8 +1797,9 @@ function Editor() {
             const fname = String(r.path).split("/").pop();
             ulog("copy", { target: targetApp, game: gameName, file: r.path, ownership: ownershipInfo(targetApp) });
             setBusy(t("upload.waiting"));
+            setLastCopy({ appid: targetApp, name: fname, path: r.path, exists: true });
             const hit = await waitForSteam(targetApp, fname, 8);
-            ulog("steam_knows", { found: !!hit, hit: hit ? plainFields(hit) : null });
+            ulog("steam_knows", { found: !!hit, hit: hit ? plainFields(hit) : null, steamShotsForApp: await appShotsSummary(targetApp) });
             if (hit) {
                 setPending({ appid: targetApp, handle: hit.hHandle, name: fname, game: gameName });
                 setStatus(t("upload.ready", { game: gameName }));
@@ -1770,6 +1810,39 @@ function Editor() {
             toaster.toast({ title: "ScreenDeck", body: t("upload.toast") });
         }
         catch (e) {
+            setStatus(errText(e));
+        }
+        finally {
+            setBusy("");
+        }
+    };
+    const gameNameFor = (appid) => {
+        const g = allGames.find((x) => x.appid === appid);
+        return g ? g.name : extraNames[appid] || "AppID " + appid;
+    };
+    /** Sucht die zuletzt bereitgestellte Kopie erneut in Steam (z. B. nach einem Steam-Neustart). */
+    const recheckCopy = async () => {
+        if (!lastCopy)
+            return;
+        const copy = lastCopy;
+        const gameName = gameNameFor(copy.appid);
+        setPending(null);
+        setBusy(t("upload.waiting"));
+        setStatus("");
+        try {
+            ulog("recheck_start", { copy, ownership: ownershipInfo(copy.appid) });
+            const hit = await waitForSteam(copy.appid, copy.name, 5);
+            ulog("steam_knows", { recheck: true, found: !!hit, hit: hit ? plainFields(hit) : null, steamShotsForApp: await appShotsSummary(copy.appid) });
+            if (hit) {
+                setPending({ appid: copy.appid, handle: hit.hHandle, name: copy.name, game: gameName });
+                setStatus(t("upload.ready", { game: gameName }));
+            }
+            else {
+                setStatus(t("upload.recheckNone", { game: gameName }));
+            }
+        }
+        catch (e) {
+            ulog("recheck_error", { message: String((e && e.message) || e) });
             setStatus(errText(e));
         }
         finally {
@@ -2205,6 +2278,8 @@ function Editor() {
                     window.SP_REACT.createElement("div", { style: { fontSize: "12px", color: "#ffb347" } }, t("upload.notOwned")))) : null,
                 window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                     window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", onClick: uploadCopy, disabled: !!busy || !targetApp }, t("upload.btn"))),
+                lastCopy && !pending ? (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
+                    window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", onClick: recheckCopy, disabled: !!busy, description: t("upload.recheckDesc") }, t("upload.recheck", { game: gameNameFor(lastCopy.appid) })))) : null,
                 pending ? (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                     window.SP_REACT.createElement(DFL.DropdownItem, { label: t("upload.privacy"), rgOptions: [
                             { data: 2, label: t("priv.private") },
