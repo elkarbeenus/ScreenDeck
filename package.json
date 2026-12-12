@@ -1,6 +1,6 @@
 {
   "name": "screendeck",
-  "version": "0.9.7",
+  "version": "0.9.8",
   "description": "Steam-Screenshots im Gaming Mode bearbeiten (Decky Loader Plugin)",
   "type": "module",
   "keywords": ["decky", "plugin", "steam-deck", "screenshots"],

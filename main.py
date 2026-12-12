@@ -47,6 +47,8 @@ UPDATE_ZIP = "ScreenDeck.zip"
 UPDATE_SHA = "ScreenDeck.zip.sha256"
 UPDATE_DIR = os.path.join(SETTINGS_DIR, "update")
 ROLLBACK_DIR = os.path.join(UPDATE_DIR, "previous")
+UPLOAD_LOG = os.path.join(SETTINGS_DIR, "upload-log.txt")  # Diagnose-Protokoll für den Steam-Upload
+MAX_LOG_BYTES = 256 * 1024
 MAX_ZIP_BYTES = 20 * 1024 * 1024        # Download-Limit für die ZIP
 MAX_UNZIPPED_BYTES = 60 * 1024 * 1024   # Summe aller entpackten Dateien
 MAX_ZIP_ENTRIES = 300
@@ -811,6 +813,53 @@ class Plugin:
             return {"ok": True}
         except Exception as e:  # noqa: BLE001
             decky.logger.error(f"set_update_check: {e}")
+            return {"ok": False, "error": str(e)}
+
+    # ------------------------------------------------ Upload-Protokoll --
+
+    async def append_upload_log(self, stage: str, data=None) -> dict:
+        """Hängt einen Eintrag an das Upload-Protokoll an (eine JSON-Zeile pro Eintrag)."""
+        try:
+            entry = {
+                "t": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "v": _current_version(),
+                "stage": str(stage)[:40],
+                "data": data,
+            }
+            line = json.dumps(entry, ensure_ascii=False, default=str)
+            if len(line) > 20000:
+                line = json.dumps({**entry, "data": str(data)[:19000] + " …"}, ensure_ascii=False, default=str)
+            os.makedirs(SETTINGS_DIR, exist_ok=True)
+            with open(UPLOAD_LOG, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+            if os.path.getsize(UPLOAD_LOG) > MAX_LOG_BYTES:  # älteste Hälfte verwerfen
+                with open(UPLOAD_LOG, "r", encoding="utf-8", errors="replace") as fh:
+                    lines = fh.readlines()
+                with open(UPLOAD_LOG, "w", encoding="utf-8") as fh:
+                    fh.writelines(lines[len(lines) // 2:])
+            return {"ok": True}
+        except Exception as e:  # noqa: BLE001
+            decky.logger.error(f"append_upload_log: {e}")
+            return {"ok": False, "error": str(e)}
+
+    async def read_upload_log(self, max_lines: int = 200) -> dict:
+        try:
+            if not os.path.isfile(UPLOAD_LOG):
+                return {"ok": True, "lines": [], "path": UPLOAD_LOG}
+            with open(UPLOAD_LOG, "r", encoding="utf-8", errors="replace") as fh:
+                lines = [ln.rstrip("\n") for ln in fh.readlines()]
+            n = max(1, min(int(max_lines), 1000))
+            return {"ok": True, "lines": lines[-n:], "total": len(lines), "path": UPLOAD_LOG}
+        except Exception as e:  # noqa: BLE001
+            decky.logger.error(f"read_upload_log: {e}")
+            return {"ok": False, "error": str(e), "lines": [], "path": UPLOAD_LOG}
+
+    async def clear_upload_log(self) -> dict:
+        try:
+            if os.path.isfile(UPLOAD_LOG):
+                os.remove(UPLOAD_LOG)
+            return {"ok": True}
+        except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
 
     # ----------------------------------------------------------- Updates --
