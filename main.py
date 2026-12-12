@@ -679,6 +679,13 @@ class Plugin:
             if thumb:
                 _atomic_write(os.path.join(thumbs_dir, name), base64.b64decode(thumb), like=src)
             decky.logger.info(f"Screenshot importiert: {dest}")
+            try:  # letzte Kopie merken, damit sie nach einem Steam-Neustart erneut gesucht werden kann
+                settings = _load_json(SETTINGS_FILE, {})
+                settings["last_copy"] = {"appid": target_appid, "name": name, "path": dest,
+                                         "t": time.strftime("%Y-%m-%d %H:%M:%S")}
+                _save_json(SETTINGS_FILE, settings)
+            except Exception as e:  # noqa: BLE001
+                decky.logger.error(f"last_copy: {e}")
             return {"ok": True, "path": dest}
         except Exception as e:  # noqa: BLE001
             decky.logger.error(f"import_screenshot: {e}")
@@ -716,6 +723,17 @@ class Plugin:
                 continue
             out.append({"appid": str(appid), "name": name})
         return {"ok": True, "items": out[:10]}
+
+    async def get_last_copy(self) -> dict:
+        """Zuletzt bereitgestellte Kopie (für „Kopie erneut suchen“), mit Angabe, ob die Datei noch da ist."""
+        c = _load_json(SETTINGS_FILE, {}).get("last_copy")
+        if not isinstance(c, dict):
+            return {"ok": True, "copy": None}
+        appid, name, path = str(c.get("appid", "")), str(c.get("name", "")), str(c.get("path", ""))
+        if not appid.isdigit() or not name or os.path.basename(path) != name:
+            return {"ok": True, "copy": None}
+        return {"ok": True, "copy": {"appid": appid, "name": name, "path": path, "t": c.get("t", ""),
+                                     "exists": _is_valid_screenshot(path)}}
 
     async def get_favorite_target(self) -> dict:
         data = _load_json(SETTINGS_FILE, {})
