@@ -1,0 +1,18 @@
+# Build-Ergebnisse des Release-Workflows
+build/
+out/
+ScreenDeck.zip
+ScreenDeck.zip.sha256
+release-notes.md
+
+# Python
+__pycache__/
+*.pyc
+
+# Node (falls doch einmal gebaut wird)
+node_modules/
+
+# System
+.DS_Store
+Thumbs.db
+desktop.ini
